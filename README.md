@@ -155,6 +155,8 @@ Field values containing multiple items are automatically rendered as a bulleted 
 - Pipe-separated: `Known for: General relativity | Special relativity`
 - Comma-separated: `Known for: General relativity, Special relativity`
 
+Putting items on separate lines without `- ` bullets renders them on separate lines without bullets (including multi-line internal links, which are stored under `lines:` so Obsidian's graph and backlinks still index each link).
+
 Delimiters inside wikilinks (such as alias pipes or commas) are preserved and will not split the link.
 
 For titled groups of lists inside one field, use Markdown headings and bullets in a YAML block scalar. These can also be entered directly in the visual editor's value box:

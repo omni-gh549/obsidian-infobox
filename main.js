@@ -270,14 +270,26 @@ function extractListItems(value, normalizeFn) {
     return [str];
 }
 
+const isLinesValue = value => isPlainObject(value) && Array.isArray(value.lines);
+
 // Obsidian's graph and backlinks only see each link in a frontmatter value when
-// the links are separate list items, so store link-only multi-value strings as lists.
+// the links are separate YAML entries. Explicit lists (bullets or delimited
+// values) become arrays so they render as bulleted lists; plain multi-line
+// links become `{ lines: [...] }` so each link is indexed without turning the
+// field into a bulleted list (#11, #23).
 function toGraphFriendlyValue(value) {
     if (typeof value !== 'string') return value;
     const isLink = s => /^!?\[\[[^\[\]]+\]\]$/.test(s);
     const bullet = /^(?:[-+•*]|\d+[.)])\s+/;
-    const lines = value.split(/\r?\n/).map(s => s.trim().replace(bullet, '').trim()).filter(Boolean);
-    const items = lines.length > 1 ? lines : extractListItems(value);
+    const rawLines = value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (rawLines.length > 1) {
+        if (rawLines.every(s => bullet.test(s))) {
+            const items = rawLines.map(s => s.replace(bullet, '').trim()).filter(Boolean);
+            return items.length > 1 && items.every(isLink) ? items : value;
+        }
+        return rawLines.every(isLink) ? { lines: rawLines } : value;
+    }
+    const items = extractListItems(value);
     return items.length > 1 && items.every(isLink) ? items : value;
 }
 
@@ -734,7 +746,9 @@ class InfoboxEditModal extends Modal {
                 });
                 valInput.value = Array.isArray(val)
                     ? val.map(item => `- ${this.normalizeInlineValue(item)}`).join('\n')
-                    : (val ?? '');
+                    : isLinesValue(val)
+                        ? val.lines.map(item => this.normalizeInlineValue(item)).join('\n')
+                        : (val ?? '');
                 valInput.addEventListener('dragstart', e => e.stopPropagation());
 
                 labelInput.addEventListener('change', e => {
@@ -1617,7 +1631,7 @@ class InfoboxPlugin extends Plugin {
             const start = caretAt(event.clientX, event.clientY, panel);
             if (event.detail >= 3) {
                 // Triple-click: the row or heading that was clicked.
-                const block = event.target.closest?.('.infobox-row, .infobox-section, .infobox-title, .infobox-subtitle, .infobox-supertitle, .infobox-caption, li') || panel;
+                const block = event.target.closest?.('.infobox-row, .infobox-section, .infobox-title, .infobox-subtitle, .infobox-supertitle, .infobox-caption, li, .infobox-line') || panel;
                 const range = doc.createRange();
                 range.selectNodeContents(panel.contains(block) ? block : panel);
                 sel.removeAllRanges();
@@ -1730,6 +1744,10 @@ class InfoboxPlugin extends Plugin {
 
     normalizeInlineValue(value) {
         if (value == null) return '';
+
+        if (isLinesValue(value)) {
+            return value.lines.map(item => this.normalizeInlineValue(item)).filter(Boolean).join('\n');
+        }
 
         if (Array.isArray(value)) {
             // Case A: Single item array [ "Target" ] or 2D array [ [ "Target" ] ] from unquoted wikilinks in YAML
@@ -1877,6 +1895,19 @@ class InfoboxPlugin extends Plugin {
 
     renderFieldValue(parent, value, file, component) {
         const container = parent.createDiv({ cls: 'infobox-value' });
+        if (isLinesValue(value)) {
+            const lines = value.lines.map(item => this.normalizeInlineValue(item)).filter(Boolean);
+            if (lines.length > 1) {
+                const list = container.createDiv({ cls: 'infobox-lines' });
+                lines.forEach(line => {
+                    const lineEl = list.createDiv({ cls: 'infobox-line' });
+                    this.renderInlineText(lineEl, line, file, component);
+                });
+            } else {
+                this.renderInlineText(container, lines[0] || '', file, component);
+            }
+            return;
+        }
         const items = extractListItems(value, val => this.normalizeInlineValue(val));
 
         if (items.length > 1) {

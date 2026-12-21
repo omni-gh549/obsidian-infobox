@@ -574,6 +574,66 @@ const path = require('node:path');
     await page.setViewportSize({ width: 1280, height: 900 });
     check(await page.evaluate(() => !app.isMobile), 'mobile emulation switched off again');
 
+    // #23/#11: plain multi-line internal links stay unbulleted in both the card
+    // and the reopened editor, while Obsidian's graph still indexes each link.
+    await page.evaluate(async () => {
+        const notes = {
+            'Smoke Link A.md': '# Link A\n',
+            'Smoke Link B.md': '# Link B\n',
+            'Smoke Links.md': '---\ninfobox:\n  title: Multi-line links\n  fields:\n    - Allies: ""\n    - Factions: ""\n---\nLinks body.\n'
+        };
+        for (const [name, text] of Object.entries(notes)) {
+            const file = app.vault.getAbstractFileByPath(name);
+            if (file) await app.vault.modify(file, text); else await app.vault.create(name, text);
+        }
+    });
+    await open('Smoke Links.md');
+    await page.locator('.workspace-leaf.mod-active .infobox-edit-button').click();
+    await settle();
+    const linkInputs = page.locator('#infobox-edit-modal .infobox-edit-field-val-input');
+    await linkInputs.nth(0).fill('[[Smoke Link A]]\n[[Smoke Link B]]');
+    await linkInputs.nth(1).fill('- [[Smoke Link A]]\n- [[Smoke Link B]]');
+    await page.getByRole('button', { name: 'Save infobox', exact: true }).click();
+    await page.waitForTimeout(800);
+    const linkRender = await page.evaluate(() => {
+        const rows = [...app.workspace.activeLeaf.view.containerEl.querySelectorAll('.infobox-row')];
+        const byLabel = name => rows.find(r => r.querySelector('.infobox-label')?.textContent.trim() === name);
+        const allies = byLabel('Allies')?.querySelector('.infobox-value');
+        const factions = byLabel('Factions')?.querySelector('.infobox-value');
+        const allyLinks = [...(allies?.querySelectorAll('a') || [])];
+        const cache = app.metadataCache.getFileCache(app.vault.getAbstractFileByPath('Smoke Links.md'));
+        return {
+            alliesHasList: Boolean(allies?.querySelector('ul, ol, li')),
+            alliesLineCount: allies?.querySelectorAll('.infobox-line').length || 0,
+            allyTexts: allyLinks.map(a => a.textContent.trim()),
+            allyLinesStacked: allyLinks.length === 2 && allyLinks[1].getBoundingClientRect().top > allyLinks[0].getBoundingClientRect().top,
+            factionsHasList: Boolean(factions?.querySelector('ul.infobox-list')),
+            factionsItems: factions?.querySelectorAll('li').length || 0,
+            resolved: app.metadataCache.resolvedLinks['Smoke Links.md'] || {},
+            unresolved: app.metadataCache.unresolvedLinks['Smoke Links.md'] || {},
+            frontmatterLinks: (cache?.frontmatterLinks || []).map(l => ({ key: l.key, link: l.link }))
+        };
+    });
+    check(!linkRender.alliesHasList && linkRender.alliesLineCount === 2 && linkRender.allyLinesStacked,
+        `plain multi-line links render on separate lines without bullets (#23): ${JSON.stringify(linkRender)}`);
+    check(JSON.stringify(linkRender.allyTexts) === JSON.stringify(['Smoke Link A', 'Smoke Link B']),
+        `both multi-line links render cleanly (#23): ${JSON.stringify(linkRender.allyTexts)}`);
+    check(linkRender.factionsHasList && linkRender.factionsItems === 2,
+        `explicit bulleted links still render as a bulleted list (#23): ${JSON.stringify(linkRender)}`);
+    check(linkRender.resolved['Smoke Link A.md'] >= 2 && linkRender.resolved['Smoke Link B.md'] >= 2 && Object.keys(linkRender.unresolved).length === 0,
+        `Obsidian graph resolves each link separately with no merged broken link (#11/#23): ${JSON.stringify(linkRender)}`);
+    await page.screenshot({ path: path.join(output, 'multiline-links.png') });
+    await page.locator('.workspace-leaf.mod-active .infobox-edit-button').click();
+    await settle();
+    const reopened = await page.evaluate(() =>
+        [...document.querySelectorAll('#infobox-edit-modal .infobox-edit-field-val-input')].map(el => el.value));
+    check(reopened[0] === '[[Smoke Link A]]\n[[Smoke Link B]]',
+        `reopening editor keeps plain multi-line links unbulleted (#23): ${JSON.stringify(reopened[0])}`);
+    check(reopened[1] === '- [[Smoke Link A]]\n- [[Smoke Link B]]',
+        `reopening editor preserves explicit bullets (#23): ${JSON.stringify(reopened[1])}`);
+    await page.keyboard.press('Escape');
+    await settle();
+
     check(errors.length === 0, `no renderer errors: ${errors.join('\n')}`);
     console.log(JSON.stringify({ checks, errors, output }, null, 2));
     await browser.close();
